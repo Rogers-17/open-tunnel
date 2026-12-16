@@ -1,0 +1,57 @@
+{
+  "name": "open-tunnel",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Share your local dev server at https://<name>.your-domain through a gateway you host yourself.",
+  "keywords": [
+    "tunnel",
+    "localhost",
+    "share",
+    "dev-server",
+    "vite",
+    "react",
+    "ngrok-alternative",
+    "self-hosted"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Rogers-17/open-tunnel.git"
+  },
+  "bugs": "https://github.com/Rogers-17/open-tunnel/issues",
+  "homepage": "https://github.com/Rogers-17/open-tunnel#readme",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "bin": {
+    "open-tunnel": "dist/client/cli.js",
+    "open-tunnel-server": "dist/server/cli.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "test": "node --test test/*.test.ts",
+    "gateway": "node src/server/cli.ts --public-url http://localhost:8080",
+    "client": "node src/client/cli.ts",
+    "demo": "node examples/demo.ts",
+    "prepublishOnly": "npm run typecheck && npm run lint && npm test && npm run build"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.5",
+    "@types/node": "^20.19.43",
+    "eslint": "^9.39.5",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.76.0"
+  }
+}
