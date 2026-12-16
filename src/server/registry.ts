@@ -23,22 +23,38 @@ export interface TunnelRecord {
   readonly id: string
   readonly name: string
   readonly secret: string
+  /** `token-N` for token holders, `anon:<ip>` for anonymous tunnels. */
   readonly owner: string
   readonly port: number
   readonly hostHeader: HostHeaderMode
+  readonly anonymous: boolean
+  /** Visitor IP of whoever created the tunnel. */
+  readonly creatorIp: string
+  readonly createdAt: number
+  /** Hard end of life (anonymous tunnels), as epoch milliseconds. */
+  readonly expiresAt: number | undefined
   readonly idle: Socket[]
   readonly inUse: Set<Socket>
   readonly waiters: Waiter[]
   connected: number
+  /** Bytes relayed in both directions. */
+  bytes: number
   graceTimer: NodeJS.Timeout | undefined
+  expiryTimer: NodeJS.Timeout | undefined
 }
+
+/**
+ * Why a tunnel was removed. `closed` covers the developer stopping and the grace period ending;
+ * the other reasons also cut requests that are still in flight.
+ */
+export type RemoveReason = 'closed' | 'expired' | 'traffic limit reached' | 'banned'
 
 export interface RegistryOptions {
   maxTunnelsPerOwner: number
   maxIdleSockets: number
   maxActive: number
   gracePeriodMs: number
-  onRemove?: (tunnel: TunnelRecord) => void
+  onRemove?: (tunnel: TunnelRecord, reason: RemoveReason) => void
 }
 
 export interface CreateTunnel {
@@ -46,6 +62,10 @@ export interface CreateTunnel {
   owner: string
   port: number
   hostHeader: HostHeaderMode
+  anonymous?: boolean
+  creatorIp?: string
+  /** Remove the tunnel this long after creation, whatever it is doing. */
+  ttlMs?: number
 }
 
 /** Live tunnels, their idle data sockets and visitors waiting for a socket. */
@@ -74,6 +94,23 @@ export class Registry {
     return this.#byId.get(id)
   }
 
+  /** True while this exact record is registered (not removed or replaced). */
+  isLive(tunnel: TunnelRecord): boolean {
+    return this.#byId.get(tunnel.id) === tunnel
+  }
+
+  list(): TunnelRecord[] {
+    return [...this.#byId.values()]
+  }
+
+  countByOwner(owner: string): number {
+    return this.list().filter(t => t.owner === owner).length
+  }
+
+  countAnonymous(): number {
+    return this.list().filter(t => t.anonymous).length
+  }
+
   /** Returns the tunnel when the secret matches, otherwise undefined. */
   authorize(tunnel: TunnelRecord, secret: string | undefined): boolean {
     return secret !== undefined && safeEqual(secret, tunnel.secret)
@@ -83,23 +120,36 @@ export class Registry {
     if (this.#byName.has(input.name)) {
       return err(new TunnelError(409, `Name "${input.name}" is in use. Try --name ${input.name}-2.`))
     }
-    const owned = [...this.#byName.values()].filter(t => t.owner === input.owner).length
-    if (owned >= this.#options.maxTunnelsPerOwner) {
+    if (this.countByOwner(input.owner) >= this.#options.maxTunnelsPerOwner) {
       return err(new TunnelError(429, `Too many tunnels for this token (max ${this.#options.maxTunnelsPerOwner}). Stop one first.`))
     }
+    const createdAt = Date.now()
     const tunnel: TunnelRecord = {
-      ...input,
       id: newId(),
+      name: input.name,
       secret: newSecret(),
+      owner: input.owner,
+      port: input.port,
+      hostHeader: input.hostHeader,
+      anonymous: input.anonymous ?? false,
+      creatorIp: input.creatorIp ?? 'unknown',
+      createdAt,
+      expiresAt: input.ttlMs === undefined ? undefined : createdAt + input.ttlMs,
       idle: [],
       inUse: new Set(),
       waiters: [],
       connected: 0,
+      bytes: 0,
       graceTimer: undefined,
+      expiryTimer: undefined,
     }
     this.#byName.set(tunnel.name, tunnel)
     this.#byId.set(tunnel.id, tunnel)
     this.#startGrace(tunnel)
+    if (input.ttlMs !== undefined) {
+      tunnel.expiryTimer = setTimeout(() => this.remove(tunnel, 'expired'), input.ttlMs)
+      tunnel.expiryTimer.unref()
+    }
     return ok(tunnel)
   }
 
@@ -116,7 +166,7 @@ export class Registry {
       if (index !== -1) tunnel.idle.splice(index, 1)
       tunnel.inUse.delete(socket)
       tunnel.connected -= 1
-      if (tunnel.connected === 0 && this.#byId.get(tunnel.id) === tunnel) this.#startGrace(tunnel)
+      if (tunnel.connected === 0 && this.isLive(tunnel)) this.#startGrace(tunnel)
     })
     const waiter = tunnel.waiters.shift()
     if (waiter) {
@@ -155,17 +205,21 @@ export class Registry {
     })
   }
 
-  remove(tunnel: TunnelRecord): void {
-    if (this.#byId.get(tunnel.id) !== tunnel) return
+  remove(tunnel: TunnelRecord, reason: RemoveReason = 'closed'): void {
+    if (!this.isLive(tunnel)) return
     this.#byId.delete(tunnel.id)
     this.#byName.delete(tunnel.name)
     this.#clearGrace(tunnel)
+    clearTimeout(tunnel.expiryTimer)
+    tunnel.expiryTimer = undefined
+    const message = reason === 'closed' ? 'Tunnel offline: the developer stopped sharing.' : `Tunnel closed: ${reason}.`
     for (const waiter of tunnel.waiters.splice(0)) {
       clearTimeout(waiter.timer)
-      waiter.reject(new TunnelError(502, 'Tunnel offline: the developer stopped sharing.'))
+      waiter.reject(new TunnelError(502, message))
     }
     for (const socket of tunnel.idle.splice(0)) socket.destroy()
-    this.#options.onRemove?.(tunnel)
+    if (reason !== 'closed') for (const socket of tunnel.inUse) socket.destroy()
+    this.#options.onRemove?.(tunnel, reason)
   }
 
   removeAll(): void {

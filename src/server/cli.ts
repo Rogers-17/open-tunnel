@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { ANON_TTL_MS } from '../shared/constants.ts'
 import { onShutdown, packageVersion } from '../shared/process.ts'
 import { parseServerArgs, SERVER_USAGE } from './args.ts'
 import { createGateway } from './gateway.ts'
@@ -15,8 +16,8 @@ async function main(): Promise<void> {
   if (command.kind === 'help') return console.log(SERVER_USAGE)
   if (command.kind === 'version') return console.log(packageVersion())
 
-  const { publicUrl, port, host, tokens } = command.options
-  const gateway = createGateway({ publicUrl, port, host, tokens })
+  const { publicUrl, port, host, tokens, open, abuseUrl, bannedIps } = command.options
+  const gateway = createGateway({ publicUrl, port, host, tokens, open, bannedIps, ...(abuseUrl ? { abuseUrl } : {}) })
   try {
     await gateway.listen()
   } catch (error) {
@@ -32,6 +33,9 @@ async function main(): Promise<void> {
   public URL: ${publicUrl.origin}
   tunnels:    ${publicUrl.protocol}//<name>.${publicUrl.host}
   tokens:     ${tokens.length} configured
+  mode:       ${open ? `open (anonymous tunnels: random names, ${ANON_TTL_MS / 60_000} min, warning page)` : 'token only'}${
+    abuseUrl ? `\n  abuse URL:  ${abuseUrl}` : ''
+  }${bannedIps.length > 0 ? `\n  banned:     ${bannedIps.length} address(es)` : ''}
 `)
   if (!isLoopback(host) && host !== 'localhost') {
     console.warn(`Warning: listening on ${host}, not loopback. Keep port ${port} closed to the internet and let Caddy handle public traffic.\n`)

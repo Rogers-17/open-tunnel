@@ -2,12 +2,17 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { Socket } from 'node:net'
 import type { Duplex } from 'node:stream'
 import {
+  ANON_CREATES_PER_HOUR_PER_IP,
+  ANON_MAX_BYTES,
+  ANON_TTL_MS,
   DEFAULT_GATEWAY_HOST,
   DEFAULT_GATEWAY_PORT,
   GRACE_PERIOD_MS,
   IDLE_DATA_SOCKET_MS,
   KEEPALIVE_MS,
   MAX_ACTIVE_REQUESTS_PER_TUNNEL,
+  MAX_ANON_TUNNELS,
+  MAX_ANON_TUNNELS_PER_IP,
   MAX_IDLE_SOCKETS_PER_TUNNEL,
   MAX_REGISTER_BODY_BYTES,
   MAX_TUNNELS_PER_TOKEN,
@@ -22,6 +27,7 @@ import { randomName, validateName } from '../shared/names.ts'
 import {
   HEADER_TUNNEL_ID,
   HEADER_VERSION,
+  PATH_ADMIN_PREFIX,
   PATH_CADDY_ASK,
   PATH_CONNECT,
   PATH_HEALTH,
@@ -30,12 +36,14 @@ import {
   type RegisterResponse,
 } from '../shared/protocol.ts'
 import { err, ok, type Result } from '../shared/result.ts'
+import { handleAdmin, type AdminContext } from './admin.ts'
+import { AnonymousPolicy, anonymousOwner } from './anonymous.ts'
 import { bearerToken, TokenSet } from './auth.ts'
 import { forwardHttp, forwardUpgrade, type ForwardContext } from './forward.ts'
-import { classifyHost, isLoopback, isOriginForm, pathOf } from './hosts.ts'
+import { classifyHost, isLoopback, isOriginForm, pathOf, visitorIp } from './hosts.ts'
 import { timestamp } from './log.ts'
 import { RateLimiter } from './ratelimit.ts'
-import { Registry, TunnelError } from './registry.ts'
+import { Registry, TunnelError, type RemoveReason, type TunnelRecord } from './registry.ts'
 import { parseJson, readBody, rejectSocket, sendJson, sendText } from './respond.ts'
 
 export interface GatewayOptions {
@@ -43,6 +51,17 @@ export interface GatewayOptions {
   publicUrl: string | URL
   /** Client tokens allowed to create tunnels. */
   tokens: readonly string[]
+  /** Allow tokenless (anonymous) tunnels: random names, limited lifetime, visitor warning page. */
+  open?: boolean
+  /** Report-abuse link shown on the warning page. Required when open is true. */
+  abuseUrl?: string
+  /** Addresses that may not create anonymous tunnels. */
+  bannedIps?: readonly string[]
+  anonTtlMs?: number
+  maxAnonTunnelsPerIp?: number
+  anonCreatesPerHour?: number
+  maxAnonTunnels?: number
+  anonMaxBytes?: number
   port?: number
   host?: string
   maxTunnelsPerToken?: number
@@ -63,9 +82,16 @@ export interface Gateway {
   close(): Promise<void>
 }
 
+/** Owner id for tokenless tunnels before the creator IP is known. Never a valid TokenSet owner. */
+const ANONYMOUS = 'anonymous'
+
 /** A request straight from this machine (Caddy's on-demand TLS check), not proxied from a visitor. */
 function isDirectLoopback(req: IncomingMessage): boolean {
   return isLoopback(req.socket.remoteAddress) && req.headers['x-forwarded-for'] === undefined
+}
+
+function closedLine(tunnel: TunnelRecord, reason: RemoveReason): string {
+  return `${timestamp()} tunnel ${tunnel.name} closed${reason === 'closed' ? '' : `: ${reason}`}`
 }
 
 export function createGateway(options: GatewayOptions): Gateway {
@@ -73,22 +99,37 @@ export function createGateway(options: GatewayOptions): Gateway {
   const apex = publicUrl.hostname.toLowerCase()
   const log = options.log ?? ((line: string) => console.log(line))
   const tokens = new TokenSet(options.tokens)
+  const open = options.open ?? false
+  if (open && !options.abuseUrl) throw new Error('An open gateway needs abuseUrl, so visitors can report abuse.')
   const maxIdleSockets = options.maxIdleSockets ?? MAX_IDLE_SOCKETS_PER_TUNNEL
   const registry = new Registry({
     maxTunnelsPerOwner: options.maxTunnelsPerToken ?? MAX_TUNNELS_PER_TOKEN,
     maxIdleSockets,
     maxActive: options.maxActiveRequests ?? MAX_ACTIVE_REQUESTS_PER_TUNNEL,
     gracePeriodMs: options.gracePeriodMs ?? GRACE_PERIOD_MS,
-    onRemove: tunnel => log(`${timestamp()} tunnel ${tunnel.name} closed`),
+    onRemove: (tunnel, reason) => log(closedLine(tunnel, reason)),
   })
+  const policy = new AnonymousPolicy(
+    {
+      ttlMs: options.anonTtlMs ?? ANON_TTL_MS,
+      maxPerIp: options.maxAnonTunnelsPerIp ?? MAX_ANON_TUNNELS_PER_IP,
+      createsPerHour: options.anonCreatesPerHour ?? ANON_CREATES_PER_HOUR_PER_IP,
+      maxTotal: options.maxAnonTunnels ?? MAX_ANON_TUNNELS,
+      maxBytes: options.anonMaxBytes ?? ANON_MAX_BYTES,
+    },
+    options.bannedIps,
+  )
   const ctx: ForwardContext = {
     registry,
     limiter: new RateLimiter(options.rateLimitPerMinute ?? RATE_LIMIT_PER_MINUTE),
     proto: publicUrl.protocol === 'https:' ? 'https' : 'http',
     socketWaitMs: options.socketWaitMs ?? SOCKET_WAIT_MS,
     upstreamIdleMs: options.upstreamIdleMs ?? UPSTREAM_IDLE_MS,
+    abuseUrl: open ? options.abuseUrl : undefined,
+    anonMaxBytes: policy.limits.maxBytes,
     log,
   }
+  const admin: AdminContext = { registry, policy, log }
   const tunnelUrl = (name: string): string => `${publicUrl.protocol}//${name}.${publicUrl.host}`
 
   function chooseName(requested: string | undefined): Result<string, TunnelError> {
@@ -103,25 +144,60 @@ export function createGateway(options: GatewayOptions): Gateway {
     return err(new TunnelError(503, 'Could not pick a free random name. Pass --name.'))
   }
 
-  async function register(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  /** The token owner, "anonymous" for a tokenless request on an open gateway, or an error. */
+  function identify(req: IncomingMessage): Result<string, TunnelError> {
+    if (req.headers.authorization === undefined) {
+      if (open) return ok(ANONYMOUS)
+      return err(new TunnelError(401, 'This gateway needs a token. Set OPEN_TUNNEL_TOKEN to a token from the gateway owner.'))
+    }
     const owner = tokens.match(bearerToken(req))
-    if (!owner) return sendJson(res, 401, { error: 'Invalid or missing token. Check OPEN_TUNNEL_TOKEN.' })
+    return owner ? ok(owner) : err(new TunnelError(401, 'Invalid token. Check OPEN_TUNNEL_TOKEN.'))
+  }
+
+  async function register(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const identity = identify(req)
+    if (!identity.ok) return sendJson(res, identity.error.status, { error: identity.error.message })
+    const anonymous = identity.value === ANONYMOUS
     const body = await readBody(req, MAX_REGISTER_BODY_BYTES)
     if (!body.ok) return sendJson(res, 413, { error: 'Request body too large.' })
     const parsed = parseRegisterRequest(parseJson(body.value))
     if (!parsed.ok) return sendJson(res, 400, { error: parsed.error })
+    const creatorIp = visitorIp(req.socket.remoteAddress, req.headers['x-forwarded-for'])
+    const owner = anonymous ? anonymousOwner(creatorIp) : identity.value
+    if (anonymous) {
+      if (parsed.value.name !== undefined) {
+        return sendJson(res, 403, { error: 'Custom names need a token. Remove --name to get a random link.' })
+      }
+      const allowed = policy.check(creatorIp, registry.countByOwner(owner), registry.countAnonymous())
+      if (!allowed.ok) return sendJson(res, allowed.error.status, { error: allowed.error.message })
+    }
     const name = chooseName(parsed.value.name)
     if (!name.ok) return sendJson(res, name.error.status, { error: name.error.message })
-    const created = registry.create({ name: name.value, owner, port: parsed.value.port, hostHeader: parsed.value.hostHeader })
+    const created = registry.create({
+      name: name.value,
+      owner,
+      port: parsed.value.port,
+      hostHeader: parsed.value.hostHeader,
+      anonymous,
+      creatorIp,
+      ...(anonymous ? { ttlMs: policy.limits.ttlMs } : {}),
+    })
     if (!created.ok) return sendJson(res, created.error.status, { error: created.error.message })
     const tunnel = created.value
-    log(`${timestamp()} tunnel ${tunnel.name} opened -> localhost:${tunnel.port}`)
     const response: RegisterResponse = {
       id: tunnel.id,
       name: tunnel.name,
       url: tunnelUrl(tunnel.name),
       secret: tunnel.secret,
       maxSockets: maxIdleSockets,
+    }
+    if (anonymous && tunnel.expiresAt !== undefined) {
+      const expiresAt = new Date(tunnel.expiresAt)
+      response.anonymous = true
+      response.expiresAt = expiresAt.toISOString()
+      log(`${timestamp()} tunnel ${tunnel.name} opened -> localhost:${tunnel.port} (anonymous, creator ${creatorIp}, expires ${timestamp(expiresAt)})`)
+    } else {
+      log(`${timestamp()} tunnel ${tunnel.name} opened -> localhost:${tunnel.port}`)
     }
     sendJson(res, 201, response)
   }
@@ -160,6 +236,7 @@ export function createGateway(options: GatewayOptions): Gateway {
     if (route.kind === 'tunnel') return forwardHttp(ctx, route.name, req, res)
     const path = pathOf(req.url)
     if (path === PATH_CADDY_ASK && isDirectLoopback(req)) return caddyAsk(req, res)
+    if (path.startsWith(PATH_ADMIN_PREFIX) && isDirectLoopback(req)) return handleAdmin(admin, req, res)
     if (path === PATH_HEALTH && (route.kind === 'apex' || isDirectLoopback(req))) return sendText(res, 200, 'ok')
     if (route.kind === 'apex') return apiRequest(req, res)
     sendText(res, 404, 'Unknown host.')

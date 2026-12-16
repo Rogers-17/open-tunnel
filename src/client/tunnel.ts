@@ -35,11 +35,14 @@ export type TunnelEvent =
   | { type: 'reconnected' }
   | { type: 'url-changed'; url: string }
   | { type: 'fatal'; message: string }
+  /** An anonymous link reached the end of its lifetime. The tunnel is already closed. */
+  | { type: 'expired' }
 
 export interface TunnelOptions {
   /** Gateway URL, for example "https://tunnel.example.com". */
   server: string | URL
-  token: string
+  /** Client token. Without one, an open gateway creates an anonymous, temporary tunnel. */
+  token?: string
   /** Local port of the app to share. */
   port: number
   /** Requested subdomain. Random when omitted. */
@@ -55,8 +58,15 @@ export interface Tunnel {
   /** Public URL. Changes only if the name was lost while offline (see the url-changed event). */
   readonly url: string
   readonly name: string
+  /** True for a tokenless tunnel on an open gateway. */
+  readonly anonymous: boolean
+  /** When an anonymous tunnel ends. Undefined for token tunnels. */
+  readonly expiresAt: Date | undefined
   close(): Promise<void>
 }
+
+/** Below this much remaining lifetime, losing an anonymous tunnel is reported as expiry. */
+const EXPIRY_MARGIN_MS = 60_000
 
 export class TunnelOpenError extends Error {
   readonly status: number | undefined
@@ -70,7 +80,7 @@ export class TunnelOpenError extends Error {
 
 interface ClientConfig {
   server: URL
-  token: string
+  token: string | undefined
   port: number
   name: string | undefined
   hostHeader: HostHeaderMode
@@ -93,6 +103,7 @@ class TunnelClient implements Tunnel {
   #reregistering = false
   #backoffMs = RECONNECT_MIN_MS
   #retryTimer: NodeJS.Timeout | undefined
+  #expiryTimer: NodeJS.Timeout | undefined
   #onReady: (() => void) | undefined
   #onFailed: ((error: Error) => void) | undefined
 
@@ -107,6 +118,15 @@ class TunnelClient implements Tunnel {
 
   get name(): string {
     return this.#session?.name ?? ''
+  }
+
+  get anonymous(): boolean {
+    return this.#session?.anonymous ?? false
+  }
+
+  get expiresAt(): Date | undefined {
+    const value = this.#session?.expiresAt
+    return value === undefined ? undefined : new Date(value)
   }
 
   /** Register, open the pool and wait for the first data connection. */
@@ -130,12 +150,14 @@ class TunnelClient implements Tunnel {
     } finally {
       clearTimeout(timer)
     }
+    this.#armExpiry()
   }
 
   async close(): Promise<void> {
     if (this.#closed) return
     this.#closed = true
     clearTimeout(this.#retryTimer)
+    clearTimeout(this.#expiryTimer)
     for (const req of this.#requests) req.destroy()
     for (const socket of [...this.#idle, ...this.#active]) socket.destroy()
     if (this.#session) await this.#unregister(this.#session)
@@ -152,7 +174,9 @@ class TunnelClient implements Tunnel {
     try {
       response = await requestJson(new URL(PATH_TUNNELS, server), {
         method: 'POST',
-        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        headers: token === undefined
+          ? { 'content-type': 'application/json' }
+          : { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
         body: JSON.stringify(body),
         timeoutMs: REQUEST_TIMEOUT_MS,
       })
@@ -298,7 +322,9 @@ class TunnelClient implements Tunnel {
   #onRejected(session: RegisterResponse, status: number, message: string): void {
     if (this.#closed) return
     if (session !== this.#session) return this.#refill()
-    if (status === 404 || status === 401) return void this.#reregister()
+    if (status === 404 || status === 401) {
+      return session.anonymous ? this.#anonymousEnded(session) : void this.#reregister()
+    }
     if (status === 429) return this.#scheduleRetry()
     if (status === 400) return this.#fatal(message || 'The gateway rejected the connection.')
     this.#onConnectFailed(new Error(`The gateway answered HTTP ${status}.`))
@@ -311,6 +337,28 @@ class TunnelClient implements Tunnel {
     }
     this.#emit({ type: 'fatal', message })
     void this.close()
+  }
+
+  #armExpiry(): void {
+    clearTimeout(this.#expiryTimer)
+    const expiresAt = this.expiresAt
+    if (this.#closed || expiresAt === undefined) return
+    this.#expiryTimer = setTimeout(() => this.#expire(), Math.max(0, expiresAt.getTime() - Date.now()))
+  }
+
+  #expire(): void {
+    if (this.#closed) return
+    void this.close().then(() => this.#emit({ type: 'expired' }))
+  }
+
+  /**
+   * The gateway no longer knows an anonymous tunnel. Anonymous links are never renewed
+   * silently: the link expired, hit a limit, was banned, or the gateway restarted.
+   */
+  #anonymousEnded(session: RegisterResponse): void {
+    const remaining = session.expiresAt === undefined ? 0 : Date.parse(session.expiresAt) - Date.now()
+    if (remaining < EXPIRY_MARGIN_MS) return this.#expire()
+    this.#fatal('The gateway closed your anonymous link (it restarted, or the link hit a limit). Run open-tunnel again for a new link.')
   }
 
   /** The gateway forgot this tunnel (restart or grace period expired): register again. */
@@ -331,6 +379,7 @@ class TunnelClient implements Tunnel {
       if (error instanceof TunnelOpenError && error.status === 401) {
         return this.#fatal('The gateway no longer accepts your token. Ask the gateway owner for a new OPEN_TUNNEL_TOKEN.')
       }
+      if (error instanceof TunnelOpenError && error.status === 403) return this.#fatal(error.message)
       return this.#onConnectFailed(error)
     }
     this.#reregistering = false

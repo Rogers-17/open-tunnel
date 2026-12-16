@@ -97,7 +97,7 @@ test('share a local app through the gateway', async t => {
   await t.test('opening a tunnel with a bad token or a taken name fails clearly', async () => {
     await assert.rejects(
       openTunnel({ server: `http://localhost:${port}`, token: 'wrong', port: appPort, name: 'other' }),
-      /Invalid or missing token/,
+      /Invalid token/,
     )
     await assert.rejects(openTunnel({ server: `http://localhost:${port}`, token: TOKEN, port: appPort, name: 'myapp' }), /in use/)
   })

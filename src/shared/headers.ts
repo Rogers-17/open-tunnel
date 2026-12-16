@@ -32,12 +32,37 @@ export interface ForwardInfo {
   targetPort: number
   hostHeader: HostHeaderMode
   upgrade: boolean
+  /** A gateway cookie to remove before the request reaches the app. */
+  dropCookie?: string
+}
+
+function cookieName(pair: string): string {
+  return pair.split('=', 1)[0]?.trim() ?? ''
+}
+
+/** True when the Cookie header contains a cookie with this name. */
+export function hasCookie(cookie: string | undefined, name: string): boolean {
+  return (cookie ?? '').split(';').some(pair => cookieName(pair) === name)
+}
+
+/** The Cookie header without the named cookie, or undefined when nothing is left. */
+export function withoutCookie(cookie: string | undefined, name: string): string | undefined {
+  const kept = (cookie ?? '')
+    .split(';')
+    .map(pair => pair.trim())
+    .filter(pair => pair && cookieName(pair) !== name)
+  return kept.length > 0 ? kept.join('; ') : undefined
 }
 
 /** Headers to send to the developer's app for one visitor request. */
 export function buildForwardHeaders(headers: IncomingHttpHeaders, info: ForwardInfo): OutgoingHttpHeaders {
   const out = stripHopByHop(headers)
   for (const key of FORWARDING) delete out[key]
+  if (info.dropCookie !== undefined) {
+    const cookie = withoutCookie(headers.cookie, info.dropCookie)
+    if (cookie === undefined) delete out.cookie
+    else out.cookie = cookie
+  }
   out.host = info.hostHeader === 'rewrite' ? `localhost:${info.targetPort}` : info.publicHost
   out['x-forwarded-host'] = info.publicHost
   out['x-forwarded-proto'] = info.proto

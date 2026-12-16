@@ -30,7 +30,6 @@ test('client: flags override env', () => {
 test('client: helpful errors', () => {
   const cases: [string[], Record<string, string>, RegExp][] = [
     [['5173'], {}, /OPEN_TUNNEL_SERVER/],
-    [['5173'], { OPEN_TUNNEL_SERVER: env.OPEN_TUNNEL_SERVER }, /OPEN_TUNNEL_TOKEN/],
     [[], env, /exactly one port/],
     [['70000'], env, /not a valid port/],
     [['3000abc'], env, /not a valid port/],
@@ -45,6 +44,14 @@ test('client: helpful errors', () => {
     const result = parseClientArgs(argv, environment)
     assert.equal(result.ok, false, argv.join(' '))
     if (!result.ok) assert.match(result.error, pattern, argv.join(' '))
+  }
+})
+
+test('client: the token is optional (anonymous on open gateways)', () => {
+  for (const environment of [{ OPEN_TUNNEL_SERVER: env.OPEN_TUNNEL_SERVER }, { ...env, OPEN_TUNNEL_TOKEN: '  ' }]) {
+    const result = parseClientArgs(['5173'], environment)
+    assert.ok(result.ok && result.value.kind === 'run')
+    assert.equal(result.value.options.token, undefined)
   }
 })
 
@@ -73,6 +80,43 @@ test('server: refuses weak or missing tokens and bad public URLs', () => {
     [['--public-url', 'https://203.0.113.7'], { OPEN_TUNNEL_TOKENS: TOKEN }, /domain name/],
     [['--public-url', 'https://tunnel.example.com/x'], { OPEN_TUNNEL_TOKENS: TOKEN }, /bare origin/],
     [['--public-url', 'https://tunnel.example.com', '--port', '0'], { OPEN_TUNNEL_TOKENS: TOKEN }, /valid port/],
+  ]
+  for (const [argv, environment, pattern] of cases) {
+    const result = parseServerArgs(argv, environment)
+    assert.equal(result.ok, false, argv.join(' '))
+    if (!result.ok) assert.match(result.error, pattern, argv.join(' '))
+  }
+})
+
+test('server: open mode needs an https abuse URL and makes tokens optional', () => {
+  const abuse = 'https://github.com/Rogers-17/open-tunnel/issues/new'
+  const open = parseServerArgs(['--public-url', 'https://tunnel.example.com', '--open', '--abuse-url', abuse], {})
+  assert.ok(open.ok && open.value.kind === 'run')
+  assert.equal(open.value.options.open, true)
+  assert.equal(open.value.options.abuseUrl, abuse)
+  assert.deepEqual(open.value.options.tokens, [])
+
+  const fromEnv = parseServerArgs(['--public-url', 'https://tunnel.example.com'], {
+    OPEN_TUNNEL_OPEN: 'true',
+    OPEN_TUNNEL_ABUSE_URL: abuse,
+    OPEN_TUNNEL_TOKENS: TOKEN,
+    OPEN_TUNNEL_BANNED_IPS: '203.0.113.9, ::ffff:198.51.100.2',
+  })
+  assert.ok(fromEnv.ok && fromEnv.value.kind === 'run')
+  assert.equal(fromEnv.value.options.open, true)
+  assert.deepEqual(fromEnv.value.options.bannedIps, ['203.0.113.9', '198.51.100.2'])
+
+  const closed = parseServerArgs(['--public-url', 'https://tunnel.example.com'], { OPEN_TUNNEL_TOKENS: TOKEN })
+  assert.ok(closed.ok && closed.value.kind === 'run')
+  assert.equal(closed.value.options.open, false)
+  assert.equal(closed.value.options.abuseUrl, undefined)
+
+  const cases: [string[], Record<string, string>, RegExp][] = [
+    [['--public-url', 'https://tunnel.example.com', '--open'], {}, /needs --abuse-url/],
+    [['--public-url', 'https://tunnel.example.com', '--open', '--abuse-url', 'http://example.com/abuse'], {}, /https/],
+    [['--public-url', 'https://tunnel.example.com', '--open', '--abuse-url', 'not a url'], {}, /not a valid --abuse-url/],
+    [['--public-url', 'https://tunnel.example.com', '--open', '--abuse-url', abuse], { OPEN_TUNNEL_TOKENS: 'short' }, /at least 32/],
+    [['--public-url', 'https://tunnel.example.com'], { OPEN_TUNNEL_TOKENS: TOKEN, OPEN_TUNNEL_BANNED_IPS: 'nope' }, /not an IP/],
   ]
   for (const [argv, environment, pattern] of cases) {
     const result = parseServerArgs(argv, environment)

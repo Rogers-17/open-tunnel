@@ -1,14 +1,16 @@
 import { request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { Socket } from 'node:net'
 import type { Duplex } from 'node:stream'
-import { WEBSOCKET_IDLE_MS } from '../shared/constants.ts'
+import { ACK_COOKIE, WEBSOCKET_IDLE_MS } from '../shared/constants.ts'
 import { buildForwardHeaders, serializeRequestHead, stripHopByHop, type ForwardInfo } from '../shared/headers.ts'
+import { PATH_CONTINUE, PATH_GATEWAY_PREFIX } from '../shared/protocol.ts'
 import { err, ok, type Result } from '../shared/result.ts'
-import { visitorIp } from './hosts.ts'
+import { pathOf, visitorIp } from './hosts.ts'
 import { formatRequestLog } from './log.ts'
 import type { RateLimiter } from './ratelimit.ts'
 import { TunnelError, type Registry, type TunnelRecord } from './registry.ts'
 import { rejectSocket, sendText } from './respond.ts'
+import { ackCookie, continueTarget, PAGE_HEADERS, shouldWarn, warningPage } from './warning.ts'
 
 export interface ForwardContext {
   registry: Registry
@@ -16,6 +18,10 @@ export interface ForwardContext {
   proto: 'http' | 'https'
   socketWaitMs: number
   upstreamIdleMs: number
+  /** Report-abuse link on the warning page. Set on open gateways. */
+  abuseUrl: string | undefined
+  /** Traffic an anonymous tunnel may relay before it is closed. */
+  anonMaxBytes: number
   log: (line: string) => void
 }
 
@@ -36,7 +42,7 @@ async function acquire(ctx: ForwardContext, tunnel: TunnelRecord): Promise<Resul
 }
 
 function forwardInfo(ctx: ForwardContext, tunnel: TunnelRecord, req: IncomingMessage, ip: string, upgrade: boolean): ForwardInfo {
-  return {
+  const info: ForwardInfo = {
     publicHost: req.headers.host ?? '',
     proto: ctx.proto,
     clientIp: ip,
@@ -44,6 +50,45 @@ function forwardInfo(ctx: ForwardContext, tunnel: TunnelRecord, req: IncomingMes
     hostHeader: tunnel.hostHeader,
     upgrade,
   }
+  if (tunnel.anonymous) info.dropCookie = ACK_COOKIE
+  return info
+}
+
+/** Counts relayed bytes and closes an anonymous tunnel once it crosses its traffic limit. */
+function meter(ctx: ForwardContext, tunnel: TunnelRecord): (chunk: Buffer) => void {
+  return chunk => {
+    tunnel.bytes += chunk.length
+    if (tunnel.anonymous && tunnel.bytes > ctx.anonMaxBytes) ctx.registry.remove(tunnel, 'traffic limit reached')
+  }
+}
+
+/**
+ * Pages the gateway answers itself on anonymous tunnels: the warning page and its Continue link.
+ * Returns true when the request was handled here.
+ */
+function answerGatewayPage(ctx: ForwardContext, tunnel: TunnelRecord, req: IncomingMessage, res: ServerResponse): boolean {
+  const path = pathOf(req.url)
+  if (path.startsWith(PATH_GATEWAY_PREFIX)) {
+    if (path === PATH_CONTINUE && req.method === 'GET') {
+      res.writeHead(303, {
+        location: continueTarget(req.url),
+        'set-cookie': ackCookie(ctx.proto === 'https'),
+        'cache-control': 'no-store',
+        'content-length': 0,
+      })
+      res.end()
+    } else {
+      sendText(res, 404, 'Not found.')
+    }
+    return true
+  }
+  if (ctx.abuseUrl !== undefined && shouldWarn(req.method, req.headers)) {
+    const body = warningPage(req.headers.host ?? tunnel.name, req.url ?? '/', ctx.abuseUrl)
+    res.writeHead(200, { ...PAGE_HEADERS, 'content-length': Buffer.byteLength(body) })
+    res.end(body)
+    return true
+  }
+  return false
 }
 
 /** Forward one ordinary visitor request over a data socket and stream the response back. */
@@ -58,6 +103,7 @@ export async function forwardHttp(ctx: ForwardContext, name: string, req: Incomi
     const status = res.headersSent ? res.statusCode : 0
     ctx.log(formatRequestLog({ name, method: req.method, url: req.url, status, started, ip }))
   })
+  if (tunnel.anonymous && answerGatewayPage(ctx, tunnel, req, res)) return
 
   const acquired = await acquire(ctx, tunnel)
   if (!acquired.ok) return sendText(res, acquired.error.status, acquired.error.message)
@@ -78,7 +124,9 @@ export async function forwardHttp(ctx: ForwardContext, name: string, req: Incomi
     timedOut = true
     upstream.destroy()
   })
+  const count = meter(ctx, tunnel)
   upstream.on('response', response => {
+    response.on('data', count)
     res.writeHead(response.statusCode ?? 502, stripHopByHop(response.headers))
     response.pipe(res)
     response.on('error', () => res.destroy())
@@ -97,6 +145,7 @@ export async function forwardHttp(ctx: ForwardContext, name: string, req: Incomi
     if (!res.writableFinished) upstream.destroy()
   })
   req.on('error', () => upstream.destroy())
+  req.on('data', count)
   req.pipe(upstream)
 }
 
@@ -138,6 +187,9 @@ export async function forwardUpgrade(ctx: ForwardContext, name: string, req: Inc
     side.on('close', finish)
   }
   data.setTimeout(WEBSOCKET_IDLE_MS, finish)
+  const count = meter(ctx, tunnel)
+  visitor.on('data', count)
+  data.on('data', count)
 
   const headers = buildForwardHeaders(req.headers, forwardInfo(ctx, tunnel, req, ip, true))
   data.write(serializeRequestHead(req.method ?? 'GET', req.url ?? '/', headers))

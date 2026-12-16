@@ -12,7 +12,8 @@ Share http://localhost:<port> at https://<name>.<your-gateway>.
 Options:
   --name <name>            Subdomain to use (default: random, e.g. swift-otter-4821)
   --server <url>           Gateway URL (default: $OPEN_TUNNEL_SERVER)
-  --token <token>          Client token (default: $OPEN_TUNNEL_TOKEN; prefer the env var)
+  --token <token>          Client token (default: $OPEN_TUNNEL_TOKEN; prefer the env var).
+                           Without one, an open gateway gives you a temporary random link.
   --host-header <mode>     rewrite (default): send Host: localhost:<port> to your app
                            preserve: send the public host instead
   --sockets <n>            Idle connections to keep open (1-${MAX_IDLE_SOCKETS_PER_TUNNEL}, default ${DEFAULT_CLIENT_SOCKETS})
@@ -20,14 +21,15 @@ Options:
   -h, --help               Show this help
   -v, --version            Show the version
 
-Example:
-  open-tunnel 5173 --name myapp`
+Examples:
+  open-tunnel 5173 --name myapp
+  open-tunnel 5173 --server https://tunnel.example.com      (no token: anonymous link)`
 
 export interface ClientOptions {
   port: number
   name: string | undefined
   server: URL
-  token: string
+  token: string | undefined
   hostHeader: HostHeaderMode
   sockets: number
   quiet: boolean
@@ -104,8 +106,7 @@ export function parseClientArgs(argv: readonly string[], env: Env): Result<Clien
   const server = parseServerUrl(serverValue)
   if (!server.ok) return server
 
-  const token = values.token ?? env.OPEN_TUNNEL_TOKEN
-  if (!token) return err('Missing token. Set OPEN_TUNNEL_TOKEN to the token your gateway owner gave you.')
+  const token = (values.token ?? env.OPEN_TUNNEL_TOKEN)?.trim() || undefined
 
   const hostHeader = values['host-header'] ?? 'rewrite'
   if (hostHeader !== 'rewrite' && hostHeader !== 'preserve') return err('--host-header must be "rewrite" or "preserve".')

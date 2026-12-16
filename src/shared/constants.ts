@@ -18,6 +18,19 @@ export const WEBSOCKET_IDLE_MS = 10 * 60_000
 export const MAX_REGISTER_BODY_BYTES = 1024
 export const RANDOM_NAME_ATTEMPTS = 20
 
+/** Anonymous tunnels, only on a gateway started with --open. */
+export const ANON_TTL_MS = 60 * 60_000
+export const MAX_ANON_TUNNELS_PER_IP = 2
+export const ANON_CREATES_PER_HOUR_PER_IP = 10
+export const MAX_ANON_TUNNELS = 20
+/** Traffic (both directions) one anonymous tunnel may relay before it is closed. */
+export const ANON_MAX_BYTES = 500 * 1024 * 1024
+
+/** Visitor warning page in front of anonymous tunnels. */
+export const ACK_COOKIE = 'open_tunnel_ack'
+export const ACK_MAX_AGE_SECONDS = 60 * 60
+export const SKIP_WARNING_HEADER = 'open-tunnel-skip-warning'
+
 /** Client defaults. */
 export const DEFAULT_CLIENT_SOCKETS = 6
 export const RECONNECT_MIN_MS = 500
