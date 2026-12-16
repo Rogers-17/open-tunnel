@@ -36,6 +36,12 @@ At your DNS provider (or Route 53), create two records:
 | A | `tunnel.example.com` | your Elastic IP |
 | A | `*.tunnel.example.com` | your Elastic IP |
 
+**No domain? Use DuckDNS (free).** Sign in at [duckdns.org](https://www.duckdns.org), add a name such as
+`mytunnel`, and set its IP to your Elastic IP. DuckDNS answers for every name under it, so
+`mytunnel.duckdns.org` and `anything.mytunnel.duckdns.org` both point at your instance. No extra records are needed.
+Use `https://mytunnel.duckdns.org` as your public URL everywhere this guide says `https://tunnel.example.com`.
+(`duckdns.org` is on the Public Suffix List, so Let's Encrypt certificate limits apply to your name alone.)
+
 Check from your laptop (allow a few minutes to propagate):
 
 ```

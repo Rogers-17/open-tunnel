@@ -152,8 +152,6 @@ npm run build     # compiles to dist/
 npm link          # optional: puts open-tunnel and open-tunnel-server on your PATH
 ```
 
-Contributor and AI-agent workflow: see [AGENTS.md](AGENTS.md).
-
 ## Roadmap
 
 1. Optional `--password` and `--expires` for shares
