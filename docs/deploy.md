@@ -53,25 +53,33 @@ nslookup anything.tunnel.example.com
 
 SSH in (`ssh -i your-key.pem ubuntu@<elastic-ip>`, or `ec2-user@` on Amazon Linux). Check your OS with `cat /etc/os-release`.
 
-Ubuntu:
+Ubuntu 26.04 (its own packages ship Node 22):
+
+```
+sudo apt-get update && sudo apt-get install -y nodejs npm
+```
+
+Older Ubuntu:
 
 ```
 curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
-sudo apt-get install -y nodejs git
+sudo apt-get install -y nodejs
 ```
 
 Amazon Linux 2023:
 
 ```
 curl -fsSL https://rpm.nodesource.com/setup_22.x | sudo bash -
-sudo dnf install -y nodejs git
+sudo dnf install -y nodejs
 ```
 
-`node --version` should print v22.
+`node --version` should print v22 or newer.
 
 ## 5. Install Caddy
 
-Ubuntu:
+Ubuntu 24.04 or newer: `sudo apt-get install -y caddy` from Ubuntu's own packages works.
+
+Older Ubuntu, or for the latest Caddy:
 
 ```
 sudo apt-get install -y debian-keyring debian-archive-keyring apt-transport-https curl
@@ -94,15 +102,24 @@ sudo systemctl daemon-reload
 
 ## 6. Install the gateway
 
-Until the package is on npm, build it from the repository:
+```
+sudo npm install -g @rogers-17/open-tunnel
+which open-tunnel-server                 # usually /usr/local/bin/open-tunnel-server
+sudo useradd --system --no-create-home --shell /usr/sbin/nologin opentunnel
+```
+
+<details>
+<summary>From source instead (to run unreleased changes)</summary>
 
 ```
 sudo git clone https://github.com/Rogers-17/open-tunnel.git /opt/open-tunnel
 cd /opt/open-tunnel
 sudo npm ci
 sudo npm run build
-sudo useradd --system --no-create-home --shell /usr/sbin/nologin opentunnel
 ```
+
+Then in step 8, set `ExecStart=/usr/bin/node /opt/open-tunnel/dist/server/cli.js` in the service file.
+</details>
 
 ## 7. Create a token and the config file
 
@@ -127,23 +144,28 @@ Add more tokens comma-separated, one per person you trust to share through this 
 ## 8. Run the gateway as a service
 
 ```
-sudo cp /opt/open-tunnel/examples/open-tunnel.service /etc/systemd/system/
+sudo curl -fsSL https://raw.githubusercontent.com/Rogers-17/open-tunnel/main/examples/open-tunnel.service -o /etc/systemd/system/open-tunnel.service
 sudo systemctl daemon-reload
 sudo systemctl enable --now open-tunnel
-sudo systemctl status open-tunnel
+sleep 3
 curl http://127.0.0.1:8080/healthz      # ok
 ```
 
-If `node` is not at `/usr/bin/node` (`which node`), fix the `ExecStart` path in the service file.
+If `which open-tunnel-server` printed a different path in step 6, fix `ExecStart` in
+`/etc/systemd/system/open-tunnel.service`, then run `sudo systemctl daemon-reload && sudo systemctl restart open-tunnel`.
+If `curl` can't connect, `sudo journalctl -u open-tunnel -n 30 --no-pager` shows why (usually a typo in `/etc/open-tunnel.env`).
 
 ## 9. Configure Caddy
 
 ```
-sudo cp /opt/open-tunnel/examples/Caddyfile /etc/caddy/Caddyfile
+sudo curl -fsSL https://raw.githubusercontent.com/Rogers-17/open-tunnel/main/examples/Caddyfile -o /etc/caddy/Caddyfile
 sudo nano /etc/caddy/Caddyfile          # set your email
-sudo systemctl enable --now caddy
-sudo systemctl reload caddy
+sudo caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+sudo systemctl enable caddy
+sudo systemctl restart caddy
 ```
+
+`validate` should end with `Valid configuration`.
 
 The Caddyfile uses **on-demand TLS**. Caddy asks the gateway (`/_caddy/ask`) before issuing a certificate,
 so it only gets certificates for `tunnel.example.com` and for tunnels that are live. No wildcard certificate or DNS plugin is needed.
@@ -160,7 +182,7 @@ curl https://tunnel.example.com/healthz     # ok
 ```powershell
 $env:OPEN_TUNNEL_SERVER = "https://tunnel.example.com"
 $env:OPEN_TUNNEL_TOKEN  = "<the token from step 7>"
-npm run client -- 5173 --name myapp     # from your clone; or `open-tunnel 5173 --name myapp` after npm link
+npx @rogers-17/open-tunnel 5173 --name myapp
 ```
 
 Open the printed URL on your phone using mobile data (not Wi-Fi) to prove it works from outside your network.
@@ -172,7 +194,7 @@ Open the printed URL on your phone using mobile data (not Wi-Fi) to prove it wor
 | Gateway logs (one line per request) | `journalctl -u open-tunnel -f` |
 | Caddy and certificate logs | `journalctl -u caddy -f` |
 | Add or revoke a token | edit `/etc/open-tunnel.env`, then `sudo systemctl restart open-tunnel` |
-| Update | `cd /opt/open-tunnel && sudo git pull && sudo npm ci && sudo npm run build && sudo systemctl restart open-tunnel` |
+| Update | `sudo npm install -g @rogers-17/open-tunnel@latest && sudo systemctl restart open-tunnel` |
 
 Restarting the gateway drops live tunnels for a moment. Clients reconnect and re-register automatically.
 

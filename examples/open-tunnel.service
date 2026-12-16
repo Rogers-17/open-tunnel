@@ -2,6 +2,8 @@
 # Runs the gateway as an unprivileged user. Secrets live in /etc/open-tunnel.env (mode 600):
 #   OPEN_TUNNEL_PUBLIC_URL=https://tunnel.example.com
 #   OPEN_TUNNEL_TOKENS=<token1>,<token2>
+# Install the gateway first: sudo npm install -g @rogers-17/open-tunnel
+# If `which open-tunnel-server` prints another path, change ExecStart to match.
 
 [Unit]
 Description=open-tunnel gateway
@@ -12,8 +14,7 @@ Wants=network-online.target
 User=opentunnel
 Group=opentunnel
 EnvironmentFile=/etc/open-tunnel.env
-WorkingDirectory=/opt/open-tunnel
-ExecStart=/usr/bin/node /opt/open-tunnel/dist/server/cli.js
+ExecStart=/usr/local/bin/open-tunnel-server
 Restart=on-failure
 RestartSec=2
 

@@ -1,10 +1,13 @@
 # open-tunnel
 
+[![CI](https://github.com/Rogers-17/open-tunnel/actions/workflows/ci.yml/badge.svg)](https://github.com/Rogers-17/open-tunnel/actions/workflows/ci.yml)
+[![npm](https://img.shields.io/npm/v/@rogers-17/open-tunnel)](https://www.npmjs.com/package/@rogers-17/open-tunnel)
+
 Share the dev server running on your laptop at a real URL such as
 `https://myapp.tunnel.yourdomain.com`, through a gateway **you host yourself**.
 
 ```
-npx open-tunnel 5173 --name myapp
+npx @rogers-17/open-tunnel 5173 --name myapp
 
 open-tunnel  sharing localhost:5173
 
@@ -21,7 +24,16 @@ open-tunnel  sharing localhost:5173
 - Self-hosted and open source. No accounts. No runtime dependencies.
 - Sharing stops when you press Ctrl+C.
 
-> Status: 0.1, not yet published to npm. Until it is, run it from a clone (see [Develop](#develop)).
+## Install
+
+Requires Node.js 22 or newer.
+
+```
+npm install -g @rogers-17/open-tunnel
+```
+
+This gives you two commands, `open-tunnel` and `open-tunnel-server`. Or skip installing and run
+`npx @rogers-17/open-tunnel <port>` each time.
 
 ## How it works
 
@@ -42,9 +54,12 @@ The package has two commands:
 ## Try it locally in 60 seconds
 
 No server needed: the gateway runs on your machine and `*.localhost` stands in for your domain.
-Use three terminals in this folder (PowerShell shown; `npm.cmd` works if `npm.ps1` is blocked).
+This uses a clone of the repo, which includes a demo app. Use three terminals in the cloned folder
+(PowerShell shown; `npm.cmd` works if `npm.ps1` is blocked).
 
 ```powershell
+git clone https://github.com/Rogers-17/open-tunnel.git
+cd open-tunnel
 npm install
 
 # Terminal 1: a demo app on port 3000
@@ -73,7 +88,14 @@ On macOS/Linux use `export OPEN_TUNNEL_TOKENS=...` instead of `$env:...`.
 ```powershell
 $env:OPEN_TUNNEL_SERVER = "https://tunnel.yourdomain.com"
 $env:OPEN_TUNNEL_TOKEN  = "<your token>"
-npx open-tunnel 5173 --name myapp
+open-tunnel 5173 --name myapp
+```
+
+To keep the two values for every new terminal on Windows, save them once and reopen the terminal:
+
+```powershell
+[Environment]::SetEnvironmentVariable("OPEN_TUNNEL_SERVER", "https://tunnel.yourdomain.com", "User")
+[Environment]::SetEnvironmentVariable("OPEN_TUNNEL_TOKEN", "<your token>", "User")
 ```
 
 ## Client: `open-tunnel`
@@ -132,16 +154,19 @@ A tunnel's name is held for 30 seconds after its laptop disconnects, so a reconn
 ## Programmatic use
 
 ```ts
-import { createGateway, openTunnel } from 'open-tunnel'
+import { openTunnel } from '@rogers-17/open-tunnel'
 
 const tunnel = await openTunnel({ server: 'https://tunnel.yourdomain.com', token: process.env.OPEN_TUNNEL_TOKEN!, port: 5173, name: 'myapp' })
 console.log(tunnel.url)
 await tunnel.close()
 ```
 
+`createGateway({ publicUrl, tokens })` starts a gateway the same way.
+
 ## Develop
 
-Requires Node 22.18+ for development (runs TypeScript directly). The published package runs on Node 20+.
+Requires Node 22.18+ for development, because it runs the TypeScript sources directly. The published package runs on Node 22+.
+CI runs every check on Windows, macOS and Linux with Node 22, 24 and 26.
 
 ```
 npm install
