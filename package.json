@@ -1,6 +1,6 @@
 {
   "name": "@rogers-17/open-tunnel",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Share your local dev server at https://<name>.your-domain through a gateway you host yourself.",
   "keywords": [
     "tunnel",

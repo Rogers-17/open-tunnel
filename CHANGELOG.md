@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.2.0 (2026-12-16)
+
+Open gateways: anyone can share without a token, if the gateway owner allows it.
+
+- `open-tunnel-server --open --abuse-url <https url>` (or `OPEN_TUNNEL_OPEN=true`, `OPEN_TUNNEL_ABUSE_URL`) lets
+  tokenless clients create **anonymous tunnels**. Off by default; existing gateways behave as before.
+- Anonymous tunnels get random names only, end after 60 minutes, and show visitors a warning page with a
+  "Report abuse" link before page loads. Assets, `fetch` calls and WebSockets (hot reload) pass straight through.
+- Limits for anonymous tunnels: 2 per creator IP at once, 10 new per IP per hour, 20 per gateway, 500 MB of traffic each.
+- Owner kill switch on the server: `GET /_admin/tunnels`, `POST /_admin/ban?name=|ip=`, `POST /_admin/unban?ip=`
+  (loopback only, never reachable through Caddy). `OPEN_TUNNEL_BANNED_IPS` keeps bans across restarts.
+- `open-tunnel` no longer requires a token. Without one it asks for an anonymous link, prints its expiry time,
+  and exits cleanly when the link ends. A private gateway now says "This gateway needs a token".
+- `examples/Caddyfile.wildcard` and a deploy guide section for one wildcard certificate (DuckDNS DNS plugin),
+  which open mode needs to stay within Let's Encrypt limits.
+- README: a "Who are you?" guide, sharing without a token, and warnings about scanners and dev-server proxies.
+- Protocol stays version 1: the register response gains optional `anonymous` and `expiresAt` fields.
+
 ## 0.1.0 (2026-12-16)
 
 First public release.
