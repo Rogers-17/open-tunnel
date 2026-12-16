@@ -1,0 +1,23 @@
+# /etc/caddy/Caddyfile for an open-tunnel gateway.
+# Replace you@example.com with your email (Let's Encrypt expiry notices).
+
+{
+	email you@example.com
+
+	# Caddy asks the gateway before issuing a certificate, so certificates
+	# are only issued for tunnel.example.com and tunnels that are live.
+	on_demand_tls {
+		ask http://127.0.0.1:8080/_caddy/ask
+	}
+}
+
+https:// {
+	tls {
+		on_demand
+	}
+
+	reverse_proxy 127.0.0.1:8080 {
+		# Stream responses (HMR, server-sent events) without buffering.
+		flush_interval -1
+	}
+}

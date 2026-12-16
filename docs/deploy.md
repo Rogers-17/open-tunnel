@@ -1,0 +1,183 @@
+# Deploy the gateway on Amazon EC2
+
+This guide puts `open-tunnel-server` on an EC2 instance behind Caddy, which handles HTTPS automatically.
+Replace `tunnel.example.com` with your own subdomain throughout.
+
+**You need:** an EC2 instance (t3.micro / t4g.micro is plenty), a domain whose DNS you control, and SSH access.
+
+```
+visitor ──HTTPS:443──▶ Caddy ──▶ open-tunnel-server 127.0.0.1:8080 ◀── your laptop (outbound HTTPS)
+```
+
+## 1. Give the instance a fixed IP
+
+A normal EC2 public IP changes when the instance stops and starts, which would break your DNS.
+
+EC2 console → **Elastic IPs** → **Allocate Elastic IP address** → select it → **Actions → Associate** → choose your instance.
+
+## 2. Open only ports 22, 80 and 443
+
+EC2 console → your instance → **Security** → security group → **Edit inbound rules**:
+
+| Type | Port | Source |
+| --- | --- | --- |
+| SSH | 22 | My IP |
+| HTTP | 80 | 0.0.0.0/0 and ::/0 (Let's Encrypt validation and redirects) |
+| HTTPS | 443 | 0.0.0.0/0 and ::/0 |
+
+**Do not open 8080.** The gateway only listens on 127.0.0.1.
+
+## 3. Point DNS at the Elastic IP
+
+At your DNS provider (or Route 53), create two records:
+
+| Type | Name | Value |
+| --- | --- | --- |
+| A | `tunnel.example.com` | your Elastic IP |
+| A | `*.tunnel.example.com` | your Elastic IP |
+
+Check from your laptop (allow a few minutes to propagate):
+
+```
+nslookup tunnel.example.com
+nslookup anything.tunnel.example.com
+```
+
+## 4. Install Node.js 22
+
+SSH in (`ssh -i your-key.pem ubuntu@<elastic-ip>`, or `ec2-user@` on Amazon Linux). Check your OS with `cat /etc/os-release`.
+
+Ubuntu:
+
+```
+curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
+sudo apt-get install -y nodejs git
+```
+
+Amazon Linux 2023:
+
+```
+curl -fsSL https://rpm.nodesource.com/setup_22.x | sudo bash -
+sudo dnf install -y nodejs git
+```
+
+`node --version` should print v22.
+
+## 5. Install Caddy
+
+Ubuntu:
+
+```
+sudo apt-get install -y debian-keyring debian-archive-keyring apt-transport-https curl
+curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | sudo gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
+curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' | sudo tee /etc/apt/sources.list.d/caddy-stable.list
+sudo apt-get update && sudo apt-get install -y caddy
+```
+
+Amazon Linux 2023 (static binary plus Caddy's official service file). Use `arch=arm64` on Graviton (t4g) instances:
+
+```
+curl -fsSL "https://caddyserver.com/api/download?os=linux&arch=amd64" -o caddy
+sudo install -m 755 caddy /usr/bin/caddy
+sudo groupadd --system caddy
+sudo useradd --system --gid caddy --create-home --home-dir /var/lib/caddy --shell /usr/sbin/nologin caddy
+sudo mkdir -p /etc/caddy
+sudo curl -fsSL https://raw.githubusercontent.com/caddyserver/dist/master/init/caddy.service -o /etc/systemd/system/caddy.service
+sudo systemctl daemon-reload
+```
+
+## 6. Install the gateway
+
+Until the package is on npm, build it from the repository:
+
+```
+sudo git clone https://github.com/Rogers-17/open-tunnel.git /opt/open-tunnel
+cd /opt/open-tunnel
+sudo npm ci
+sudo npm run build
+sudo useradd --system --no-create-home --shell /usr/sbin/nologin opentunnel
+```
+
+## 7. Create a token and the config file
+
+```
+node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"
+```
+
+Copy the output, then:
+
+```
+sudo install -m 600 /dev/null /etc/open-tunnel.env
+sudo nano /etc/open-tunnel.env
+```
+
+```
+OPEN_TUNNEL_PUBLIC_URL=https://tunnel.example.com
+OPEN_TUNNEL_TOKENS=<paste-token-here>
+```
+
+Add more tokens comma-separated, one per person you trust to share through this gateway.
+
+## 8. Run the gateway as a service
+
+```
+sudo cp /opt/open-tunnel/examples/open-tunnel.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now open-tunnel
+sudo systemctl status open-tunnel
+curl http://127.0.0.1:8080/healthz      # ok
+```
+
+If `node` is not at `/usr/bin/node` (`which node`), fix the `ExecStart` path in the service file.
+
+## 9. Configure Caddy
+
+```
+sudo cp /opt/open-tunnel/examples/Caddyfile /etc/caddy/Caddyfile
+sudo nano /etc/caddy/Caddyfile          # set your email
+sudo systemctl enable --now caddy
+sudo systemctl reload caddy
+```
+
+The Caddyfile uses **on-demand TLS**. Caddy asks the gateway (`/_caddy/ask`) before issuing a certificate,
+so it only gets certificates for `tunnel.example.com` and for tunnels that are live. No wildcard certificate or DNS plugin is needed.
+The first visit to a new name takes 1-3 seconds while the certificate is issued.
+
+Check from your laptop:
+
+```
+curl https://tunnel.example.com/healthz     # ok
+```
+
+## 10. Share from your laptop
+
+```powershell
+$env:OPEN_TUNNEL_SERVER = "https://tunnel.example.com"
+$env:OPEN_TUNNEL_TOKEN  = "<the token from step 7>"
+npm run client -- 5173 --name myapp     # from your clone; or `open-tunnel 5173 --name myapp` after npm link
+```
+
+Open the printed URL on your phone using mobile data (not Wi-Fi) to prove it works from outside your network.
+
+## Operating it
+
+| Task | Command |
+| --- | --- |
+| Gateway logs (one line per request) | `journalctl -u open-tunnel -f` |
+| Caddy and certificate logs | `journalctl -u caddy -f` |
+| Add or revoke a token | edit `/etc/open-tunnel.env`, then `sudo systemctl restart open-tunnel` |
+| Update | `cd /opt/open-tunnel && sudo git pull && sudo npm ci && sudo npm run build && sudo systemctl restart open-tunnel` |
+
+Restarting the gateway drops live tunnels for a moment. Clients reconnect and re-register automatically.
+
+## Troubleshooting
+
+| Symptom | Fix |
+| --- | --- |
+| `Could not reach the gateway` | DNS not pointing at the Elastic IP, port 443 not open, or Caddy not running |
+| `Invalid or missing token` | The token on the laptop doesn't match `/etc/open-tunnel.env` |
+| `could not open a data connection` | Something between laptop and gateway blocks HTTP Upgrade. Use the Caddyfile from this repo |
+| Browser certificate error on first visit | Wait a few seconds and refresh. Check `journalctl -u caddy` for Let's Encrypt errors (ports 80/443 must be open) |
+| `502 nothing is listening on localhost:5173` | Your dev server isn't running on that port |
+| `503 Tunnel busy` | The laptop is reconnecting or overloaded. Check the client terminal |
+| `404 No tunnel named …` | The client isn't running, or you mistyped the name |

@@ -1,0 +1,31 @@
+# /etc/systemd/system/open-tunnel.service
+# Runs the gateway as an unprivileged user. Secrets live in /etc/open-tunnel.env (mode 600):
+#   OPEN_TUNNEL_PUBLIC_URL=https://tunnel.example.com
+#   OPEN_TUNNEL_TOKENS=<token1>,<token2>
+
+[Unit]
+Description=open-tunnel gateway
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=opentunnel
+Group=opentunnel
+EnvironmentFile=/etc/open-tunnel.env
+WorkingDirectory=/opt/open-tunnel
+ExecStart=/usr/bin/node /opt/open-tunnel/dist/server/cli.js
+Restart=on-failure
+RestartSec=2
+
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
