@@ -17,11 +17,9 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
         node: [22, 24, 26]
-        # macOS runners are often short on capacity, so run a single macOS job
-        # instead of three that can sit in the queue until GitHub cancels them.
-        include:
-          - os: macos-latest
-            node: 24
+        # No macOS job: GitHub's hosted macOS runners are often short on
+        # capacity and jobs get cancelled before they start. Linux covers the
+        # same POSIX behaviour (signals, paths, sockets).
     steps:
       - uses: actions/checkout@v5
 
