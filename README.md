@@ -166,7 +166,7 @@ await tunnel.close()
 ## Develop
 
 Requires Node 22.18+ for development, because it runs the TypeScript sources directly. The published package runs on Node 22+.
-CI runs every check on Windows, macOS and Linux with Node 22, 24 and 26.
+CI runs every check on Windows and Linux with Node 22, 24 and 26, and on macOS with Node 24.
 
 ```
 npm install

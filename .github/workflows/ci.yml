@@ -15,8 +15,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
         node: [22, 24, 26]
+        # macOS runners are often short on capacity, so run a single macOS job
+        # instead of three that can sit in the queue until GitHub cancels them.
+        include:
+          - os: macos-latest
+            node: 24
     steps:
       - uses: actions/checkout@v5
 
