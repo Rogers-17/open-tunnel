@@ -1,0 +1,28 @@
+# /etc/caddy/Caddyfile for an open-tunnel gateway with ONE wildcard certificate.
+# Use this instead of examples/Caddyfile when the gateway runs with --open.
+#
+# Why: with on-demand TLS every new tunnel name costs a Let's Encrypt certificate, and
+# Let's Encrypt allows 50 per week per registered domain. Random anonymous names would use
+# that up within hours. One wildcard certificate covers every name, and individual tunnel
+# names stop appearing in public Certificate Transparency logs.
+#
+# Needs a Caddy build with the DuckDNS DNS plugin (github.com/caddy-dns/duckdns) and the
+# DuckDNS token in Caddy's environment as DUCKDNS_API_TOKEN. See docs/deploy.md, "Open mode".
+# Using another DNS provider? Swap in its caddy-dns module and credentials.
+#
+# Replace you@example.com and mytunnel.duckdns.org.
+
+{
+	email you@example.com
+}
+
+mytunnel.duckdns.org, *.mytunnel.duckdns.org {
+	tls {
+		dns duckdns {env.DUCKDNS_API_TOKEN}
+	}
+
+	reverse_proxy 127.0.0.1:8080 {
+		# Stream responses (HMR, server-sent events) without buffering.
+		flush_interval -1
+	}
+}
