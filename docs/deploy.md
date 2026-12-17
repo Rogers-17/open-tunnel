@@ -271,7 +271,14 @@ an email alert. Strangers' traffic leaves your instance, and AWS bills outbound 
 
 ### 11c. Switch on open mode
 
-Add two lines to `/etc/open-tunnel.env` (`sudo nano /etc/open-tunnel.env`):
+Open mode needs open-tunnel 0.2.0 or newer on the server:
+
+```
+sudo npm install -g @rogers-17/open-tunnel@latest
+open-tunnel-server --version                         # 0.2.0 or newer
+```
+
+Then add two lines to `/etc/open-tunnel.env` (`sudo nano /etc/open-tunnel.env`):
 
 ```
 OPEN_TUNNEL_OPEN=true
