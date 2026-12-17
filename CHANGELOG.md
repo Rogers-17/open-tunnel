@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.1 (2026-12-17)
+
+Docs and package metadata only. No code, protocol or behaviour changes.
+
+- The package homepage now points to the website and docs at https://tunnel.mohammednrogers.online.
+- README: a link to the website and docs.
+- Deploy guide: update the gateway to 0.2.0 or newer before enabling open mode.
+
 ## 0.2.0 (2026-12-16)
 
 Open gateways: anyone can share without a token, if the gateway owner allows it.
