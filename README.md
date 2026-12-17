@@ -6,6 +6,8 @@
 Share the dev server running on your laptop at a real URL such as
 `https://myapp.tunnel.yourdomain.com`, through a gateway **you host yourself**.
 
+**Website and docs: [tunnel.mohammednrogers.online](https://tunnel.mohammednrogers.online)**
+
 ```
 npx @rogers-17/open-tunnel 5173 --name myapp
 
