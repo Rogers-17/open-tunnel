@@ -19,7 +19,7 @@
     "url": "git+https://github.com/Rogers-17/open-tunnel.git"
   },
   "bugs": "https://github.com/Rogers-17/open-tunnel/issues",
-  "homepage": "https://github.com/Rogers-17/open-tunnel#readme",
+  "homepage": "https://tunnel.mohammednrogers.online",
   "type": "module",
   "engines": {
     "node": ">=22"
